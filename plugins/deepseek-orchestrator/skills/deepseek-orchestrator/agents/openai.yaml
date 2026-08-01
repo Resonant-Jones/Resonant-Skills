@@ -1,0 +1,4 @@
+interface:
+  display_name: "DeepSeek Orchestrator"
+  short_description: "Iterative Pi worker delegation with Codex review"
+  default_prompt: "Use $deepseek-orchestrator to split this task into bounded DeepSeek workers and verify each result."

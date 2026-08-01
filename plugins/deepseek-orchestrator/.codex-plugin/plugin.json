@@ -1,0 +1,26 @@
+{
+  "name": "deepseek-orchestrator",
+  "version": "0.1.0",
+  "description": "Delegate bounded engineering subtasks to DeepSeek V4 Pro through Pi, with Codex-controlled verification and correction loops.",
+  "author": {
+    "name": "Resonant Jones"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "DeepSeek Orchestrator",
+    "shortDescription": "Pi workers, supervised and verified by Codex.",
+    "longDescription": "Splits suitable engineering work into bounded DeepSeek V4 Pro assignments, then requires Codex to independently inspect, test, correct, and repeat until explicit stop conditions are met.",
+    "developerName": "Resonant Jones",
+    "category": "Developer Tools",
+    "capabilities": [
+      "External AI delegation",
+      "Iterative verification",
+      "Local artifact receipts"
+    ],
+    "defaultPrompt": [
+      "Delegate this task through verified DeepSeek workers.",
+      "Split this work and enforce explicit stop conditions.",
+      "Review and correct the DeepSeek worker results."
+    ]
+  }
+}
