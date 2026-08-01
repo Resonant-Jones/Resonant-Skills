@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pi-deepseek-delegation": {
+      "command": "node",
+      "args": ["./server/index.mjs"]
+    }
+  }
+}

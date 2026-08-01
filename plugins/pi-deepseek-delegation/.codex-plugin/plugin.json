@@ -1,0 +1,21 @@
+{
+  "name": "pi-deepseek-delegation",
+  "version": "0.1.0",
+  "description": "Bounded, consent-gated DeepSeek delegation through a plugin-local Pi runtime.",
+  "author": {
+    "name": "Resonant Jones"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["deepseek", "pi", "delegation", "mcp", "codex"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Pi DeepSeek Delegation",
+    "shortDescription": "Bounded DeepSeek engineering delegation through local Pi.",
+    "longDescription": "A private, tool-only Codex plugin that exposes preflight and bounded delegation through a pinned Pi RPC runtime. Codex remains responsible for consent, review, verification, and integration.",
+    "developerName": "Resonant Jones",
+    "category": "Productivity",
+    "capabilities": ["Read", "MCP"],
+    "defaultPrompt": ["Run a bounded DeepSeek preflight.", "Review this scoped change with DeepSeek."]
+  },
+  "mcpServers": "./.mcp.json"
+}
