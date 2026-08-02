@@ -5,6 +5,7 @@ MODEL="deepseek-v4-pro"
 PROVIDER="deepseek"
 CHECK_ONLY=0
 ARGS=()
+PREFLIGHT_TIMEOUT_SECONDS="${PI_DEEPSEEK_PREFLIGHT_TIMEOUT:-30}"
 
 usage() {
   cat <<'USAGE'
@@ -43,7 +44,63 @@ command -v pi >/dev/null 2>&1 || {
   exit 3
 }
 
-MODEL_LIST="$(pi --list-models "$PROVIDER" 2>&1 || true)"
+if ! [[ "$PREFLIGHT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'ERROR: preflight timeout must be a positive integer: %s\n' "$PREFLIGHT_TIMEOUT_SECONDS" >&2
+  exit 2
+fi
+
+run_with_timeout() {
+  local seconds="$1"
+  shift
+
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+    return
+  fi
+
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v perl >/dev/null 2>&1; then
+    perl -e '
+      use strict;
+      my $timeout = shift @ARGV;
+      my $pid = fork();
+      die "fork failed: $!" unless defined $pid;
+      if ($pid == 0) {
+        exec @ARGV;
+        exit 127;
+      }
+      my $timed_out = 0;
+      local $SIG{ALRM} = sub {
+        $timed_out = 1;
+        kill "TERM", $pid;
+      };
+      alarm $timeout;
+      waitpid $pid, 0;
+      alarm 0;
+      if ($timed_out) {
+        kill "KILL", $pid;
+        waitpid $pid, 0;
+        exit 124;
+      }
+      exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
+    ' -- "$seconds" "$@"
+    return
+  fi
+
+  printf 'ERROR: no supported timeout implementation is available\n' >&2
+  return 125
+}
+
+MODEL_LIST_STATUS=0
+MODEL_LIST="$(run_with_timeout "$PREFLIGHT_TIMEOUT_SECONDS" pi --list-models "$PROVIDER" 2>&1)" || MODEL_LIST_STATUS=$?
+if [[ "$MODEL_LIST_STATUS" -eq 124 ]]; then
+  printf 'ERROR: Pi model discovery timed out after %ss\n' "$PREFLIGHT_TIMEOUT_SECONDS" >&2
+  exit 4
+elif [[ "$MODEL_LIST_STATUS" -ne 0 ]]; then
+  printf 'ERROR: Pi model discovery failed with exit code %s\n' "$MODEL_LIST_STATUS" >&2
+  printf '%s\n' "$MODEL_LIST" >&2
+  exit 4
+fi
+
 if ! printf '%s\n' "$MODEL_LIST" |
   awk -v provider="$PROVIDER" -v model="$MODEL" '
     {

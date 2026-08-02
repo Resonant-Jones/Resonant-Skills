@@ -13,6 +13,7 @@ CHECK_ONLY=0
 PROBE_ONLY=0
 DRY_RUN=0
 TIMEOUT_SECONDS="${PI_DEEPSEEK_TIMEOUT:-180}"
+PREFLIGHT_TIMEOUT_SECONDS="${PI_DEEPSEEK_PREFLIGHT_TIMEOUT:-30}"
 JSON_OUTPUT=0
 CONTEXT_FILES=()
 
@@ -33,6 +34,8 @@ Options:
   --model MODEL             Pi model ID. Overrides PI_DEEPSEEK_MODEL.
   --thinking LEVEL          off|minimal|low|medium|high|xhigh|max. Default: high.
   --timeout-seconds N       Timeout for the delegation. Default: 180.
+  PI_DEEPSEEK_PREFLIGHT_TIMEOUT=N
+                            Timeout for Pi model discovery. Default: 30.
   --output-dir DIR          Default: <cwd>/.codex/delegations/deepseek
   --check                   Validate local Pi and DeepSeek configuration only.
   --probe                   Minimal live provider inference with synthetic prompt.
@@ -51,6 +54,47 @@ USAGE
 fail() {
   printf 'ERROR: %s\n' "$*" >&2
   exit 1
+}
+
+run_with_timeout() {
+  local seconds="$1"
+  shift
+
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$seconds" "$@"
+    return
+  fi
+
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v perl >/dev/null 2>&1; then
+    perl -e '
+      use strict;
+      my $timeout = shift @ARGV;
+      my $pid = fork();
+      die "fork failed: $!" unless defined $pid;
+      if ($pid == 0) {
+        exec @ARGV;
+        exit 127;
+      }
+      my $timed_out = 0;
+      local $SIG{ALRM} = sub {
+        $timed_out = 1;
+        kill "TERM", $pid;
+      };
+      alarm $timeout;
+      waitpid $pid, 0;
+      alarm 0;
+      if ($timed_out) {
+        kill "KILL", $pid;
+        waitpid $pid, 0;
+        exit 124;
+      }
+      exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
+    ' -- "$seconds" "$@"
+    return
+  fi
+
+  printf 'ERROR: no supported timeout implementation is available\n' >&2
+  return 125
 }
 
 while [[ $# -gt 0 ]]; do
@@ -141,6 +185,9 @@ case "$THINKING" in
   *) fail "unsupported thinking level: $THINKING" ;;
 esac
 
+[[ "$TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || fail "timeout must be a positive integer: $TIMEOUT_SECONDS"
+[[ "$PREFLIGHT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || fail "preflight timeout must be a positive integer: $PREFLIGHT_TIMEOUT_SECONDS"
+
 command -v pi >/dev/null 2>&1 || fail "pi is not installed or not on PATH"
 [[ -d "$CWD" ]] || fail "working directory does not exist: $CWD"
 CWD="$(cd "$CWD" && pwd)"
@@ -164,11 +211,27 @@ sys.exit(1)
   fi
 fi
 
-MODEL_LIST="$(pi --list-models "$PROVIDER" 2>&1 || true)"
+MODEL_LIST_STATUS=0
+MODEL_LIST="$(run_with_timeout "$PREFLIGHT_TIMEOUT_SECONDS" pi --list-models "$PROVIDER" 2>&1)" || MODEL_LIST_STATUS=$?
+if [[ "$MODEL_LIST_STATUS" -eq 124 ]]; then
+  fail "Pi model discovery timed out after ${PREFLIGHT_TIMEOUT_SECONDS}s"
+elif [[ "$MODEL_LIST_STATUS" -ne 0 ]]; then
+  fail "Pi model discovery failed with exit code $MODEL_LIST_STATUS"
+fi
+
+model_is_available() {
+  local candidate="$1"
+  awk -v provider="$PROVIDER" -v model="$candidate" '
+    $1 == provider && $2 == model { found = 1 }
+    END { exit(found ? 0 : 1) }
+  ' <<<"$MODEL_LIST"
+}
 
 select_model() {
   if [[ -n "$MODEL" ]]; then
-    printf '%s' "$MODEL"
+    if model_is_available "$MODEL"; then
+      printf '%s' "$MODEL"
+    fi
     return
   fi
 
@@ -176,21 +239,13 @@ select_model() {
   local candidate
 
   for candidate in $preferred_order; do
-    if printf '%s\n' "$MODEL_LIST" | awk '{print $2}' | grep -Fx "$candidate" >/dev/null 2>&1; then
+    if model_is_available "$candidate"; then
       printf '%s' "$candidate"
       return
     fi
   done
 
-  # Fall back to first listed model for the provider after the header line
-  local first_model
-  first_model="$(printf '%s\n' "$MODEL_LIST" | awk 'NR>1 && NF>=2 {print $2; exit}')"
-  if [[ -n "$first_model" ]]; then
-    printf '%s' "$first_model"
-    return
-  fi
-
-  printf ''
+  awk -v provider="$PROVIDER" '$1 == provider && $2 != "" { print $2; exit }' <<<"$MODEL_LIST"
 }
 
 MODEL="$(select_model)"
