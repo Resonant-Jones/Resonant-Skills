@@ -70,7 +70,7 @@ Use one bounded request with:
 - `constraints`: non-goals, forbidden actions, and interface requirements.
 - `expectedDeliverable`: the exact requested output.
 - `verificationPlan`: what Codex will rerun or inspect.
-- Optional `model`, bounded `timeoutSeconds`, and `worktreePath` for implementation.
+- Optional `provider`, exact `model`, ordered `fallbackModels`, bounded `timeoutSeconds`, and `worktreePath` for implementation. Fallbacks must be supplied explicitly and are attempted only after failed or timed-out runs.
 
 The server rejects absolute/traversal paths, symlink escapes, known secret and identity paths, unavailable models, missing acknowledgements, unisolated implementation paths, oversized scopes, and invalid input. It accepts no shell command or arbitrary environment map from the caller.
 

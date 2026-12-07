@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PiRpcAdapter } from "./pi-adapter.mjs";
-import { changedFiles, extractFindings, nowIso, snapshotFiles, writeReceipt } from "./receipts.mjs";
+import { changedFiles, extractFindings, nowIso, redact, snapshotFiles, writeReceipt } from "./receipts.mjs";
 import {
   artifactRootFor, DEFAULT_MAX_OUTPUT_BYTES, INTEGRATION_MODE, MODES, PLUGIN_VERSION, PolicyError, prepareScopedWorkspace,
   providerAcknowledged, providerConfigured, safeRelativePath, validateRepositoryRoot, validateWorktreePath,
@@ -24,7 +24,18 @@ function validateContract(input) {
   for (const entry of input.scope.excludePaths ?? []) safeRelativePath(entry, "excludePaths entry");
   for (const entry of input.scope.contextFiles ?? []) safeRelativePath(entry, "contextFiles entry");
   if (input.model !== undefined && (typeof input.model !== "string" || !/^[A-Za-z0-9._:/*-]+$/.test(input.model))) throw new PolicyError("invalid_model", "model contains unsupported characters.");
+  if (input.provider !== undefined && (typeof input.provider !== "string" || !/^[A-Za-z0-9._:-]+$/.test(input.provider))) throw new PolicyError("invalid_provider", "provider contains unsupported characters.");
+  if (input.fallbackModels !== undefined && (!Array.isArray(input.fallbackModels) || input.fallbackModels.length > 20 || input.fallbackModels.some((model) => typeof model !== "string" || !/^[A-Za-z0-9._:/*-]+$/.test(model)))) throw new PolicyError("invalid_fallback_models", "fallbackModels must contain at most 20 valid model identifiers.");
   if (input.timeoutSeconds !== undefined && (!Number.isInteger(input.timeoutSeconds) || input.timeoutSeconds < 1 || input.timeoutSeconds > 3600)) throw new PolicyError("invalid_timeout", "timeoutSeconds must be an integer from 1 to 3,600.");
+}
+
+function inventoryEntries(listing, provider) {
+  return (listing?.models ?? []).map((entry) => typeof entry === "string" ? { provider, model: entry } : entry).filter((entry) => entry?.provider === provider && typeof entry.model === "string");
+}
+
+function runFailureAllowsFallback(result) {
+  if (!result || !["failed", "timed_out"].includes(result.status)) return false;
+  return !/(policy|consent|authentication|auth|scope|permission|forbidden|invalid request)/i.test(result.stderr ?? "");
 }
 
 function buildPrompt(input, selectedRoot) {
@@ -54,6 +65,7 @@ function baseReceipt(input, repositoryRoot, worktreePath) {
   return {
     status: "rejected",
     mode: input.mode,
+    provider: input.provider ?? "deepseek",
     integrationMode: INTEGRATION_MODE,
     startedAt: nowIso(),
     completedAt: nowIso(),
@@ -65,6 +77,10 @@ function baseReceipt(input, repositoryRoot, worktreePath) {
     findings: [],
     verificationRequired: input.verificationPlan,
     warnings: [],
+    requestedModel: input.model,
+    attemptedModels: [],
+    fallbackUsed: false,
+    attemptFailures: [],
   };
 }
 
@@ -76,27 +92,35 @@ export class DelegationService {
     this.now = now;
   }
 
-  preflight(repositoryRoot = this.cwd) {
+  preflight(repositoryRoot = this.cwd, provider = this.env.PI_PROVIDER ?? "deepseek") {
     const errors = [];
     const dependency = this.adapter.dependencyStatus();
     let repositoryAccessible = false;
     try { validateRepositoryRoot(repositoryRoot, { env: this.env, cwd: this.cwd }); repositoryAccessible = true; } catch (error) { errors.push(errorRecord(error)); }
     if (!dependency.installed) errors.push({ code: "pi_dependency_missing", message: "The plugin-local Pi dependency is not installed.", remediation: "Run npm install in the plugin directory." });
-    const providerIsConfigured = providerConfigured(this.env);
-    if (!providerIsConfigured) errors.push({ code: "provider_not_configured", message: "DeepSeek authentication is not configured.", remediation: "Set DEEPSEEK_API_KEY or configure Pi auth outside the repository." });
+    const providerIsConfigured = providerConfigured(this.env, undefined, provider);
+    if (!providerIsConfigured) errors.push({ code: "provider_not_configured", message: `Authentication for provider ${provider} is not configured.`, remediation: "Configure Pi auth outside the repository or provide the provider's API key through the operator environment." });
     const acknowledged = providerAcknowledged(this.env);
     if (!acknowledged) errors.push({ code: "external_provider_ack_missing", message: "External-provider consent has not been acknowledged.", remediation: "After user consent, set CODEX_DEEPSEEK_EXTERNAL_PROVIDER_ACK=1." });
-    return this.adapter.listModels({ provider: "deepseek" }).then((listing) => {
-      const availableModels = listing.models ?? [];
-      if (!availableModels.length) errors.push({ code: "models_unavailable", message: listing.error ?? "No DeepSeek models are available from the plugin-local Pi runtime." });
-      const selectedDefaultModel = availableModels.find((model) => model === this.env.PI_DEEPSEEK_MODEL) ?? availableModels.find((model) => model === "deepseek-v4-pro") ?? availableModels.find((model) => model === "deepseek-v4-flash") ?? availableModels[0];
+    return this.adapter.listModels({ provider }).then((listing) => {
+      const entries = inventoryEntries(listing, provider);
+      const availableModels = entries.map((entry) => entry.model);
+      if (!availableModels.length) {
+        const statusCode = listing.status === "timed_out" ? "inventory_timed_out" : listing.status === "unavailable" ? "inventory_unavailable" : "models_unavailable";
+        errors.push({ code: statusCode, message: listing.error ?? `No models are available for provider ${provider}.`, ...(listing.stderr ? { stderrSummary: redact(listing.stderr).slice(0, 2000) } : {}), ...(listing.remediation ? { remediation: listing.remediation } : {}) });
+      }
+      const configuredModel = this.env.PI_DEEPSEEK_MODEL ?? this.env.PI_MODEL;
+      const selectedDefaultModel = availableModels.includes(configuredModel) ? configuredModel : availableModels[0];
       return {
-        ready: errors.length === 0,
+        ready: errors.length === 0 && Boolean(selectedDefaultModel),
         pluginVersion: PLUGIN_VERSION,
         ...(dependency.piVersion ? { piVersion: dependency.piVersion } : {}),
         integrationMode: INTEGRATION_MODE,
+        provider,
         providerConfigured: providerIsConfigured,
         availableModels,
+        inventoryStatus: listing.status ?? (availableModels.length ? "available" : "unavailable"),
+        inventory: entries,
         ...(selectedDefaultModel ? { selectedDefaultModel } : {}),
         repositoryAccessible,
         externalProviderAcknowledged: acknowledged,
@@ -117,6 +141,8 @@ export class DelegationService {
     let worktreePath;
     try {
       if (!providerAcknowledged(this.env)) throw new PolicyError("external_provider_ack_missing", "External-provider consent is required before delegation.", "After user consent, set CODEX_DEEPSEEK_EXTERNAL_PROVIDER_ACK=1.");
+      const provider = input.provider ?? this.env.PI_PROVIDER ?? "deepseek";
+      if (!providerConfigured(this.env, undefined, provider)) throw new PolicyError("provider_not_configured", `Authentication is not configured for provider ${provider}.`, "Configure Pi authentication outside the repository, then retry.");
       if (input.mode === "implementation") {
         if (!writeDelegationEnabled(this.env)) throw new PolicyError("write_delegation_disabled", "Implementation mode requires explicit write delegation acknowledgement.", "After explicit authorization, set CODEX_DEEPSEEK_WRITE_DELEGATION=1.");
         worktreePath = validateWorktreePath(repositoryRoot, input.worktreePath);
@@ -129,13 +155,34 @@ export class DelegationService {
       const scope = prepareScopedWorkspace(sourceRoot, includePaths, input.scope.excludePaths, scopeDir);
       const before = snapshotFiles(scopeDir);
       const prompt = buildPrompt(input, scopeDir);
-      const listing = await this.adapter.listModels({ provider: "deepseek" });
-      const model = input.model ?? this.env.PI_DEEPSEEK_MODEL ?? listing.models?.find((entry) => entry === "deepseek-v4-pro") ?? listing.models?.find((entry) => entry === "deepseek-v4-flash") ?? listing.models?.[0];
-      if (!model) throw new PolicyError("model_unavailable", "No DeepSeek model is available from the plugin-local Pi runtime.");
-      if (input.model && listing.models?.length && !listing.models.includes(input.model)) throw new PolicyError("model_unavailable", `Requested model is not available: ${input.model}`);
+      const listing = await this.adapter.listModels({ provider });
+      const entries = inventoryEntries(listing, provider);
+      const availableModels = entries.map((entry) => entry.model);
+      const inventorySucceeded = ["available", "empty"].includes(listing.status ?? (availableModels.length ? "available" : "unavailable"));
+      const requestedModel = input.model ?? this.env.PI_DEEPSEEK_MODEL ?? this.env.PI_MODEL;
+      const model = requestedModel ?? (inventorySucceeded ? availableModels[0] : undefined);
+      if (!model) throw new PolicyError("model_unavailable", `No model is safely selectable for provider ${provider}.`, listing.remediation);
+      if (requestedModel && inventorySucceeded && !availableModels.includes(requestedModel)) throw new PolicyError("model_unavailable", `Requested model is not available for provider ${provider}: ${requestedModel}. Available models: ${availableModels.join(", ") || "none"}`);
+      const fallbackModels = [...new Set(input.fallbackModels ?? [])].filter((candidate) => candidate !== model);
+      if (inventorySucceeded) {
+        const unavailableFallback = fallbackModels.filter((candidate) => !availableModels.includes(candidate));
+        if (unavailableFallback.length) throw new PolicyError("fallback_model_unavailable", `Fallback model(s) are not available for provider ${provider}: ${unavailableFallback.join(", ")}. Available models: ${availableModels.join(", ") || "none"}`);
+      }
       const configuredMaxOutputBytes = Number(this.env.CODEX_DEEPSEEK_MAX_OUTPUT_BYTES ?? DEFAULT_MAX_OUTPUT_BYTES);
       const maxOutputBytes = Number.isFinite(configuredMaxOutputBytes) && configuredMaxOutputBytes > 0 ? Math.floor(configuredMaxOutputBytes) : DEFAULT_MAX_OUTPUT_BYTES;
-      const result = await this.adapter.run({ cwd: scopeDir, provider: "deepseek", model, mode: input.mode, prompt, timeoutSeconds: input.timeoutSeconds ?? 180, maxOutputBytes });
+      const candidates = [model, ...fallbackModels];
+      const attempts = [];
+      const attemptFailures = [];
+      let result;
+      let successfulModel;
+      for (const candidate of candidates) {
+        result = await this.adapter.run({ cwd: scopeDir, provider, model: candidate, mode: input.mode, prompt, timeoutSeconds: input.timeoutSeconds ?? 180, maxOutputBytes });
+        attempts.push(candidate);
+        if (result.status === "completed") { successfulModel = candidate; break; }
+        attemptFailures.push({ model: candidate, status: result.status, ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}), ...(result.stderr ? { stderr: redact(String(result.stderr).slice(0, 1000)) } : {}) });
+        const canTryNext = attempts.length < candidates.length && runFailureAllowsFallback(result);
+        if (!canTryNext) break;
+      }
       const after = snapshotFiles(scopeDir);
       const rawOutput = result.output ?? "";
       const outputLimitExceeded = Buffer.byteLength(rawOutput, "utf8") > maxOutputBytes;
@@ -143,7 +190,15 @@ export class DelegationService {
       const receipt = {
         status,
         mode: input.mode,
-        model,
+        provider,
+        model: successfulModel ?? attempts[0],
+        requestedModel: requestedModel ?? model,
+        attemptedModels: attempts,
+        ...(successfulModel ? { successfulModel } : {}),
+        fallbackUsed: attempts.length > 1,
+        attemptFailures,
+        inventoryStatus: listing.status ?? (availableModels.length ? "available" : "unavailable"),
+        availableModels,
         integrationMode: INTEGRATION_MODE,
         startedAt,
         completedAt: nowIso(),

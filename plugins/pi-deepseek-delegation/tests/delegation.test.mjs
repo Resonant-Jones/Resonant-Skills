@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DelegationService } from "../server/delegation.mjs";
+import { parseModelInventory } from "../server/pi-adapter.mjs";
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deepseek-test-"));
@@ -25,6 +26,12 @@ class FakeAdapter {
     if (this.mutate) fs.writeFileSync(path.join(request.cwd, "src", "new.ts"), "export const candidate = true;\n");
     return Promise.resolve(this.runResult);
   }
+}
+
+class SequenceAdapter extends FakeAdapter {
+  constructor(results, listing = { models: [{ provider: "custom", model: "first" }, { provider: "custom", model: "second" }], status: "available" }) { super(); this.results = [...results]; this.listing = listing; this.calls = []; }
+  listModels() { return Promise.resolve(this.listing); }
+  run(request) { this.calls.push(request.model); return Promise.resolve(this.results.shift()); }
 }
 
 function service(fixtureValue, adapter = new FakeAdapter()) {
@@ -127,4 +134,47 @@ test("rejects unavailable models and records oversized output as failed", async 
   assert.equal(oversized.status, "failed");
   const receipt = JSON.parse(fs.readFileSync(oversized.receiptPath, "utf8"));
   assert.match(receipt.warnings[1], /exceeded/);
+});
+
+test("parses exact rows for multiple providers and ignores prose", () => {
+  assert.deepEqual(parseModelInventory(`provider model context\ndeepseek deepseek-v4-pro 1M\nopenai gpt-4.1 1M\nNo models available\n/home/user/models`, {}), [
+    { provider: "deepseek", model: "deepseek-v4-pro" },
+    { provider: "openai", model: "gpt-4.1" },
+  ]);
+});
+
+test("explicit model is attempted when inventory is unavailable", async () => {
+  const f = fixture();
+  f.env.CUSTOM_API_KEY = "test-only-placeholder";
+  const adapter = new SequenceAdapter([{ status: "completed", output: "done", durationMs: 1 }], { models: [], status: "unavailable", stderr: "EPERM settings lock" });
+  const input = contract(f); input.provider = "custom"; input.model = "operator-model";
+  const result = await service(f, adapter).delegate(input);
+  assert.equal(result.status, "completed");
+  assert.deepEqual(adapter.calls, ["operator-model"]);
+});
+
+test("fallback is explicit, ordered, and recorded after a timeout", async () => {
+  const f = fixture();
+  f.env.CUSTOM_API_KEY = "test-only-placeholder";
+  const adapter = new SequenceAdapter([
+    { status: "timed_out", output: "partial", stderr: "timeout", durationMs: 2 },
+    { status: "completed", output: "fallback result", durationMs: 2, exitCode: 0 },
+  ]);
+  const input = contract(f); input.provider = "custom"; input.model = "first"; input.fallbackModels = ["second"];
+  const result = await service(f, adapter).delegate(input);
+  assert.equal(result.status, "completed");
+  assert.equal(result.successfulModel, "second");
+  assert.deepEqual(result.attemptedModels, ["first", "second"]);
+  assert.equal(result.fallbackUsed, true);
+  assert.equal(result.attemptFailures[0].status, "timed_out");
+});
+
+test("fallback is not attempted for policy or authentication failures", async () => {
+  const f = fixture();
+  f.env.CUSTOM_API_KEY = "test-only-placeholder";
+  const adapter = new SequenceAdapter([{ status: "failed", output: "", stderr: "authentication rejected", durationMs: 1, exitCode: 2 }]);
+  const input = contract(f); input.provider = "custom"; input.model = "first"; input.fallbackModels = ["second"];
+  const result = await service(f, adapter).delegate(input);
+  assert.equal(result.status, "failed");
+  assert.deepEqual(adapter.calls, ["first"]);
 });

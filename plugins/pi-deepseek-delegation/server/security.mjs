@@ -132,12 +132,14 @@ export function writeDelegationEnabled(env = process.env) {
   return env.CODEX_DEEPSEEK_WRITE_DELEGATION === "1";
 }
 
-export function providerConfigured(env = process.env, homeDirectory = os.homedir()) {
-  if (typeof env.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.length > 0) return true;
+export function providerConfigured(env = process.env, homeDirectory = os.homedir(), provider = "deepseek") {
+  const envKey = `${String(provider).toUpperCase().replaceAll(/[^A-Z0-9]/g, "_")}_API_KEY`;
+  if (typeof env[envKey] === "string" && env[envKey].length > 0) return true;
+  if (provider === "deepseek" && typeof env.DEEPSEEK_API_KEY === "string" && env.DEEPSEEK_API_KEY.length > 0) return true;
   const authPath = path.join(env.PI_CODING_AGENT_DIR ?? path.join(homeDirectory, ".pi", "agent"), "auth.json");
   try {
     const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
-    return Boolean(parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "deepseek"));
+    return Boolean(parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, provider));
   } catch {
     return false;
   }

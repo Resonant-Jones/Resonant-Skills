@@ -36,17 +36,17 @@ Set `CODEX_DEEPSEEK_WORKSPACE_ROOTS` to an explicit path-separated allowlist. Se
 
 Provider authentication is read from `DEEPSEEK_API_KEY` or Pi's existing auth store. The plugin never returns authentication contents. Before any real external call, obtain consent and set `CODEX_DEEPSEEK_EXTERNAL_PROVIDER_ACK=1`. Implementation mode additionally requires explicit authorization through `CODEX_DEEPSEEK_WRITE_DELEGATION=1` and an isolated `worktreePath`.
 
-`PI_DEEPSEEK_MODEL` is optional. The server discovers models through the pinned Pi runtime and prefers `deepseek-v4-pro`, then `deepseek-v4-flash`.
+`PI_PROVIDER` and `PI_MODEL` are optional defaults. The server discovers exact provider/model rows through the pinned Pi runtime and does not invent or silently substitute a model. `pi_delegate` accepts `provider`, `model`, and an explicit ordered `fallbackModels` list.
 
 ## Tool surface
 
 ### `pi_preflight`
 
-Read-only readiness check. Reports plugin/Pi versions, the RPC mode, model availability, provider configuration as a boolean, workspace access, consent state, write state, and remediation errors. It does not transmit repository content.
+Read-only readiness check. Reports plugin/Pi versions, the RPC mode, exact provider/model inventory, inventory status and remediation, provider configuration as a boolean, workspace access, consent state, write state, and remediation errors. It does not transmit repository content. A settings-lock `EPERM` is reported as inventory infrastructure failure with guidance to use an operator-owned writable `PI_CODING_AGENT_DIR` outside the repository.
 
 ### `pi_delegate`
 
-Runs one bounded `analysis`, `review`, `test`, or `implementation` request. Inputs require an absolute repository root, objective, relative allowlisted scope, constraints, expected deliverable, and verification plan. The server refuses sensitive paths, traversal, symlink escapes, arbitrary commands/environment maps, invalid models, missing consent, unisolated implementation paths, oversized scopes, timeouts, and empty/nonzero worker results.
+Runs one bounded `analysis`, `review`, `test`, or `implementation` request. Inputs require an absolute repository root, objective, relative allowlisted scope, constraints, expected deliverable, and verification plan. The server refuses sensitive paths, traversal, symlink escapes, arbitrary commands/environment maps, invalid models, missing consent, unisolated implementation paths, oversized scopes, timeouts, and empty/nonzero worker results. Explicit fallback candidates are attempted only after a failed or timed-out run; every attempt and failure is recorded in the receipt.
 
 Only a disposable scoped copy is presented to Pi. Raw output is stored as a redacted artifact and the returned receipt points to both the result and receipt files. DeepSeek output is untrusted and must be independently verified by Codex.
 

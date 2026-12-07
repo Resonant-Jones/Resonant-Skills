@@ -8,7 +8,7 @@ From the plugin root:
 
 ```bash
 npm install
-python3 /Users/chriscastillo/.codex/skills/.system/plugin-creator/scripts/validate_plugin.py .
+python3 /Users/resonant_jones/.codex/skills/.system/plugin-creator/scripts/validate_plugin.py .
 npm test
 ```
 
@@ -54,13 +54,14 @@ Neither acknowledgement is set by the plugin.
 
 ## Model selection
 
-`pi_preflight` discovers available models through the plugin-local Pi runtime. Set an exact model only when it is listed:
+`pi_preflight` discovers exact provider/model rows through the plugin-local Pi runtime. Set an exact provider and model only when inventory is available:
 
 ```bash
-export PI_DEEPSEEK_MODEL="deepseek-v4-pro"
+export PI_PROVIDER="deepseek"
+export PI_MODEL="deepseek-v4-pro"
 ```
 
-If unset, the plugin prefers `deepseek-v4-pro`, then `deepseek-v4-flash`, then the first discovered DeepSeek model. Model availability can change; do not hardcode an unavailable model in a delegation contract.
+If no model is explicitly selected, the plugin uses the first exact model returned for the selected provider. When inventory is unavailable, an explicitly supplied model may still be attempted and Pi remains the final authority. No model is silently substituted.
 
 ## Receipts and failures
 

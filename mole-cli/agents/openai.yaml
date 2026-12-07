@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mole CLI"
+  short_description: "Safely inspect and maintain macOS with Mole."
+  default_prompt: "Use $mole-cli to inspect this Mac and propose the safest Mole command for the requested cleanup."

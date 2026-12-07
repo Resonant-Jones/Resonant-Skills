@@ -46,6 +46,31 @@ function textFromMessage(message) {
   return message.content.filter((item) => item?.type === "text").map((item) => item.text ?? "").join("");
 }
 
+const IDENTIFIER = /^[A-Za-z0-9._:/*-]+$/;
+
+export function parseModelInventory(stdout, { provider } = {}) {
+  const models = [];
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^(no|error|warning|failed|unable|permission|forbidden|invalid)\b/i.test(trimmed) || trimmed.includes("/") || trimmed.includes("\\")) continue;
+    const fields = trimmed.split(/\s+/);
+    if (fields.length < 2 || fields[0].toLowerCase() === "provider" || fields[1].toLowerCase() === "model") continue;
+    const rowProvider = fields[0];
+    const model = fields[1];
+    if (!IDENTIFIER.test(rowProvider) || !IDENTIFIER.test(model)) continue;
+    if (provider && rowProvider !== provider) continue;
+    models.push({ provider: rowProvider, model });
+  }
+  return [...new Map(models.map((entry) => [`${entry.provider}\0${entry.model}`, entry])).values()];
+}
+
+function inventoryRemediation(stderr) {
+  if (/(EPERM|EACCES|permission denied|settings?.*lock|lock.*settings?)/i.test(stderr ?? "")) {
+    return "Pi could not access its settings or settings lock. Configure PI_CODING_AGENT_DIR to an operator-owned writable directory outside the repository, then retry; do not delete or bypass the lock automatically.";
+  }
+  return undefined;
+}
+
 export class PiRpcAdapter {
   constructor({ env = process.env, spawnImpl = spawn } = {}) {
     this.env = env;
@@ -59,21 +84,23 @@ export class PiRpcAdapter {
 
   listModels({ provider = "deepseek", timeoutMs = 8000 } = {}) {
     const { cli } = piPaths();
-    if (!cli) return Promise.resolve({ models: [], error: "Pi dependency is not installed." });
+    if (!cli) return Promise.resolve({ models: [], provider, status: "unavailable", error: "Pi dependency is not installed." });
     return new Promise((resolve) => {
       const child = this.spawnImpl(process.execPath, [cli, "--list-models", provider], { env: this.env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
       let stderr = "";
-      const timer = setTimeout(() => { child.kill("SIGTERM"); resolve({ models: [], error: "Pi model listing timed out." }); }, timeoutMs);
+      let settled = false;
+      const finish = (result) => { if (settled) return; settled = true; resolve({ provider, ...result }); };
+      const timer = setTimeout(() => { child.kill("SIGTERM"); finish({ models: [], status: "timed_out", error: "Pi model listing timed out." }); }, timeoutMs);
       child.stdout?.on("data", (chunk) => { stdout += chunk; });
       child.stderr?.on("data", (chunk) => { stderr += chunk; });
-      child.on("error", (error) => { clearTimeout(timer); resolve({ models: [], error: error.message }); });
+      child.on("error", (error) => { clearTimeout(timer); finish({ models: [], status: "unavailable", error: error.message, stderr: stderr.slice(0, 2000), remediation: inventoryRemediation(stderr) }); });
       child.on("close", (code) => {
         clearTimeout(timer);
-        const models = stdout.split(/\r?\n/)
-          .filter((line) => !line.includes("/") && !line.includes("\\") && !line.toLowerCase().includes("no models available"))
-          .flatMap((line) => [...line.matchAll(/\b(deepseek-[a-z0-9-]+)\b/gi)].map((match) => match[1]));
-        resolve({ models: [...new Set(models)], stderr: stderr.slice(0, 2000), exitCode: code ?? 1 });
+        const models = parseModelInventory(stdout, { provider });
+        const boundedStderr = stderr.slice(0, 2000);
+        const status = models.length ? "available" : code === 0 ? "empty" : "unavailable";
+        finish({ models, status, stderr: boundedStderr, exitCode: code ?? 1, ...(inventoryRemediation(boundedStderr) ? { remediation: inventoryRemediation(boundedStderr) } : {}), ...(status === "unavailable" ? { error: boundedStderr || "Pi model inventory is unavailable." } : {}) });
       });
     });
   }
